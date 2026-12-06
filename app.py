@@ -14,6 +14,8 @@ from flask import (
 
 import db as dbmod
 from solver import MAX_BAGS, MAX_OPS, Measurement, Model, Op, compute_results
+from split_store import StaleError, apply_split
+from splitter import SplitError
 
 
 def create_app():
@@ -103,6 +105,7 @@ def create_app():
             }
             for r in ms_rows
         ]
+        revision = dbmod.get_revision(dbmod.get_db(), cid)
         return render_template(
             "case.html",
             case=case,
@@ -113,6 +116,7 @@ def create_app():
             ms_view=ms_view,
             results=results,
             locked=locked,
+            revision=revision,
             max_bags=MAX_BAGS,
             max_ops=MAX_OPS,
         )
@@ -151,6 +155,7 @@ def create_app():
             "INSERT INTO bags(case_id, bag_no, init_total, init_wrong) VALUES (?,?,?,?)",
             [(cid, i, t, w) for i, (t, w) in sorted(parsed.items())],
         )
+        dbmod.bump_revision(db, cid)
         db.commit()
         flash(f"已保存 {len(parsed)} 只袋的初始数据。", "ok")
         return redirect(url_for("case_page", cid=cid))
@@ -188,6 +193,7 @@ def create_app():
                 "INSERT INTO ops(case_id, seq, src, dst, amount) VALUES (?,?,?,?,?)",
                 (cid, len(ops) + 1, src, dst, amount),
             )
+            dbmod.bump_revision(db, cid)
             db.commit()
             flash(
                 f"已登记第 {len(ops) + 1} 次倒袋：第{src}袋 → 第{dst}袋，{amount} 粒。",
@@ -229,6 +235,7 @@ def create_app():
                 "INSERT INTO measurements(case_id, after_step, bag_no, wrong) VALUES (?,?,?,?)",
                 (cid, step, bag, wrong),
             )
+            dbmod.bump_revision(db, cid)
             db.commit()
             flash(
                 f"已补记：第{step}步后第{bag}袋错种数 = {wrong}，各袋范围已重算。", "ok"
@@ -240,9 +247,58 @@ def create_app():
         db = dbmod.get_db()
         for table in ("measurements", "ops", "bags"):
             db.execute(f"DELETE FROM {table} WHERE case_id=?", (cid,))
+        dbmod.bump_revision(db, cid)
         db.commit()
         flash("已清空该核对单的全部记录，可以重新填写。", "ok")
         return redirect(url_for("case_page", cid=cid))
+
+    @app.post("/case/<int:cid>/split")
+    def split_case(cid):
+        case, bags, ops, ms, ms_rows = load_case_or_404(cid)
+        if not bags:
+            flash("请先保存袋子初始数据。", "error")
+            return redirect(url_for("case_page", cid=cid))
+        raw_moved = request.form.getlist("move")
+        errors = []
+        moved = []
+        for raw in raw_moved:
+            b = parse_int(raw, "勾选的袋号", errors)
+            if b is not None:
+                moved.append(b)
+        expected_revision = parse_int(
+            request.form.get("revision"), "修订号", errors, lo=0
+        )
+        if errors:
+            for e in errors:
+                flash(e, "error")
+            return redirect(url_for("case_page", cid=cid))
+        new_name = (
+            (request.form.get("new_name") or "").strip()
+            or f"{case['name']}（拆出）"
+        )
+        try:
+            new_id = apply_split(
+                dbmod.get_db(), cid, moved, new_name, expected_revision
+            )
+        except StaleError:
+            flash(
+                "拆单期间原核对单有改动，已退回，请重新办理。原单保持不变，也未生成新单。",
+                "error",
+            )
+            return redirect(url_for("case_page", cid=cid))
+        except SplitError as e:
+            flash(str(e), "error")
+            return redirect(url_for("case_page", cid=cid))
+        except Exception:
+            # 写入过程异常已在事务里回滚；给志愿者明确的安全提示。
+            app.logger.exception("拆单失败")
+            flash("拆单失败，未生成新单，原单保持不变。", "error")
+            return redirect(url_for("case_page", cid=cid))
+        flash(
+            f"已拆单：袋 {', '.join(map(str, sorted(moved)))} 已移入新核对单 #{new_id}。",
+            "ok",
+        )
+        return redirect(url_for("case_page", cid=new_id))
 
     @app.get("/case/<int:cid>/results.json")
     def results_json(cid):

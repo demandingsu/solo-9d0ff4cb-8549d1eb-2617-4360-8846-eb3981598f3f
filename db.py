@@ -8,6 +8,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS cases (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 CREATE TABLE IF NOT EXISTS bags (
@@ -63,6 +64,23 @@ def init_db():
     path = db_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    # 旧库升级：拆单需要修订号来发现页面停留期间的改动。
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(cases)")}
+    if "revision" not in cols:
+        conn.execute(
+            "ALTER TABLE cases ADD COLUMN revision INTEGER NOT NULL DEFAULT 0"
+        )
     conn.commit()
     conn.close()
+
+
+def get_revision(db, case_id):
+    row = db.execute("SELECT revision FROM cases WHERE id=?", (case_id,)).fetchone()
+    return None if row is None else int(row["revision"])
+
+
+def bump_revision(db, case_id):
+    """核对单每次实际改动都递增修订号；拆单提交时据此发现过期提交。"""
+    db.execute("UPDATE cases SET revision = revision + 1 WHERE id=?", (case_id,))

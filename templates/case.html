@@ -136,4 +136,34 @@
   <p class="muted">保存袋子初始数据后显示结果。</p>
   {% endif %}
 </section>
+
+<section>
+  <h2>五、拆单：把部分袋移到新核对单</h2>
+  {% if bags %}
+  <form method="post" action="{{ url_for('split_case', cid=case.id) }}">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <table>
+      <tr><th>移到新单</th><th>袋号</th><th>初始总粒数</th><th>初始错种数</th></tr>
+      {% for b in bag_rows %}
+      <tr>
+        <td><input type="checkbox" name="move" value="{{ b.no }}"></td>
+        <td>第{{ b.no }}袋</td><td>{{ b.total }}</td><td>{{ b.wrong }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    <p>
+      新核对单名称
+      <input type="text" name="new_name" placeholder="{{ case.name }}（拆出）" size="32">
+    </p>
+    <p class="muted">
+      勾选的袋移到新单，其余留原单，袋号不变。任一次倒袋只要跨两组，就退回并列出原步号。
+      拆好后两单的倒袋各自按原先后重新编号，补记对应到当时的袋子状态，可独立登记与核算。
+    </p>
+    <button type="submit">拆单</button>
+  </form>
+  {% else %}
+    <p class="muted">请先保存袋子初始数据。</p>
+  {% endif %}
+</section>
+
 {% endblock %}
